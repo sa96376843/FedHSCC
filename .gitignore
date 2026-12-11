@@ -1,0 +1,42 @@
+# Runtime data and outputs (datasets/ contains source code and is tracked)
+/data/
+/logs/
+/models/
+/checkpoints/
+/results/
+/outputs/
+/runs/
+/wandb/
+/tensorboard/
+*.log
+*.jsonl
+*.pth
+*.pt
+*.ckpt
+*.npz
+*.npy
+*.pkl
+*.pickle
+*.tfevents.*
+# Python / local environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.env
+.env.*
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+# Manuscripts and archives
+*.doc
+*.docx
+*.pdf
+*.zip
+*.tar
+*.gz
+*.7z
+*.pem
+*.key

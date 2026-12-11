@@ -2,62 +2,51 @@
 # Copyright 2023 ByteDance and/or its affiliates
 #
 # Copyright 2023 FedDecorr Authors
-#
-# Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the "Software"), to deal
-# in the Software without restriction, including without limitation the rights
-# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-# copies of the Software, and to permit persons to whom the Software is
-# furnished to do so, subject to the following conditions:
-#
-# The above copyright notice and this permission notice shall be included in all
-# copies or substantial portions of the Software.
-#
-# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-# SOFTWARE.
 # *************************************************************************
-
-# =========================================================================
-# MODIFICATIONS on 2026-04-05
-# - Added timing functionality to measure per-round communication time
-# - Integrated FedHSCC loss functions into local training
-# - Added command-line arguments for FedHSCC
-# =========================================================================
 
 import numpy as np
 from argparse import ArgumentParser
+
 import torch
 import torch.nn as nn
 import torch.optim as optim
+
 from .fedavg import FedAvg
 
 import sys
 sys.path.insert(0, '../')
 from utils import compute_accuracy
 
+
 class FedRS(FedAvg):
 
     def __init__(self, args, appr_args, logger, party_list_rounds,
-                party2nets, global_net,
-                party2loaders, global_train_dl, test_dl):
+                 party2nets, global_net,
+                 party2loaders, global_train_dl, test_dl):
         super(FedRS, self).__init__(args, appr_args, logger, party_list_rounds,
-                party2nets, global_net,
-                party2loaders, global_train_dl, test_dl)
+                                    party2nets, global_net,
+                                    party2loaders, global_train_dl, test_dl)
 
-
-    # function that processing the special arguments of current method
     @staticmethod
     def extra_parser(extra_args):
         parser = ArgumentParser()
-        # restricted softmax arguments
         parser.add_argument('--restricted_strength', type=float, default=0.5,
-                            help='hyper-parameter for restricted strength')
+                            help='scaling strength for logits of absent classes')
         return parser.parse_args(extra_args)
+
+    def _dataset_targets(self, dataset):
+        if hasattr(dataset, 'target'):
+            return np.asarray(dataset.target)
+        if hasattr(dataset, 'targets'):
+            return np.asarray(dataset.targets)
+        if hasattr(dataset, 'dataset') and hasattr(dataset, 'indices'):
+            base_targets = self._dataset_targets(dataset.dataset)
+            return base_targets[np.asarray(dataset.indices)]
+
+        targets = []
+        for _, target in dataset:
+            targets.append(int(target))
+        return np.asarray(targets)
 
     def _local_training(self, party_id):
         net = self.party2nets[party_id]
@@ -67,25 +56,12 @@ class FedRS(FedAvg):
         train_dataloader = self.party2loaders[party_id]
         test_dataloader = self.test_dl
 
-        # compute restrict strength for each class
         n_class = net.classifier.out_features
-
-        # 直接通过数据加载器收集所有标签
-        all_targets = []
-        for _, target in train_dataloader:
-            all_targets.append(target)
-
-        # 确保有数据
-        if len(all_targets) == 0:
-            uniq_val = np.arange(n_class)  # 如果没有数据，使用所有类别
-        else:
-            # 合并所有标签并获取唯一值
-            all_targets_tensor = torch.cat(all_targets)
-            uniq_val = torch.unique(all_targets_tensor).cpu().numpy()
-
         class2data = self.appr_args.restricted_strength * torch.ones(n_class)
-        for c in uniq_val:
-            class2data[int(c)] = 1.0  # 确保c是整数
+        targets = self._dataset_targets(train_dataloader.dataset)
+        uniq_val = np.unique(targets)
+        for class_id in uniq_val.tolist():
+            class2data[int(class_id)] = 1.0
         class2data = class2data.unsqueeze(dim=0).cuda()
 
         self.logger.info('Training network %s' % str(party_id))
@@ -110,8 +86,7 @@ class FedRS(FedAvg):
                 optimizer.zero_grad()
                 out = net(x)
 
-                # apply restricted softmax
-                out *= class2data
+                out = out * class2data
 
                 loss = criterion(out, target)
                 loss.backward()
@@ -127,4 +102,3 @@ class FedRS(FedAvg):
         self.logger.info('>> Training accuracy: %f' % train_acc)
         self.logger.info('>> Test accuracy: %f' % test_acc)
         net.to('cpu')
-

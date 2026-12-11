@@ -1,70 +1,144 @@
-# Introduction
-This Repo contains the **official implementation** of the following paper:
+# FedHSCC
 
-|Venue|Method|Paper Title|
-|----|-----|-----|
-||FedHSCC|[Mitigating Dimensional Collapse in Heterogeneous Federated Learning via Hierarchical Sparse Covariance Constraint]|
+Code for **Hierarchical Sparse Covariance Constraint (FedHSCC)** in heterogeneous
+federated image classification, with the reliability-calibrated **RC-FedHSCC** extension.
+The implementation builds on [FedDecorr](https://github.com/bytedance/FedDecorr).
 
-and unofficial implementation of the following papers:
+This repository contains source code, run configurations, dependencies and small
+numerical tests. Datasets, experiment results, training logs, checkpoints,
+manuscripts and private development files are intentionally excluded.
 
-|Venue|Method|Paper Title|
-|----|-----|-----|
-|AISTATS'17|FedAvg|[Communication-Efficient Learning of Deep Networks from Decentralized Data](https://arxiv.org/abs/1602.05629)|
-|ArXiv'19|FedAvgM|[Measuring the Effects of Non-Identical Data Distribution for Federated Visual Classification](https://arxiv.org/abs/1909.06335)|
-|MLSys'20|FedProx|[Federated Optimization in Heterogeneous Networks](https://arxiv.org/abs/1812.06127)|
-|NeurIPS'20|FedNova|[Tackling the Objective Inconsistency Problem in Heterogeneous Federated Optimization](https://arxiv.org/abs/2007.07481)|
-|CVPR'21|MOON|[Model-Contrastive Federated Learning](https://arxiv.org/abs/2103.16257)|
-|ICLR'21|FedAdagrad/Yogi/Adam|[Adaptive Federated Optimization](https://openreview.net/forum?id=LkFG3lB13U5)|
-|KDD'21|FedRS|[FedRS: Federated Learning with Restricted Softmax for Label Distribution Non-IID Data](http://www.lamda.nju.edu.cn/lixc/papers/FedRS-KDD2021-Lixc.pdf)|
-|ICML'22|FedLogitCal|[Federated Learning with Label Distribution Skew via Logits Calibration](https://arxiv.org/abs/2209.00189)|
-|ICML'22/ECCV'22|FedSAM|[Generalized Federated Learning via Sharpness Aware Minimization](https://arxiv.org/pdf/2206.02618.pdf)/[Improving Generalization in Federated Learning by Seeking Flat Minima](https://arxiv.org/abs/2203.11834)|
-|ICLR'23|FedExp|[FedExP: Speeding up Federated Averaging via Extrapolation](https://openreview.net/forum?id=IPrzNbddXV)|
-|ICLR'23|FedDecorr|[Towards Understanding and Mitigating Dimensional Collapse in Heterogeneous Federated Learning](https://arxiv.org/abs/2210.00226)|
+## Installation
 
+Use Python 3.9 or newer and install a mutually compatible PyTorch/torchvision pair
+for your CUDA platform. Most training approaches require an NVIDIA GPU. Numerical
+tests run on CPU. Avoid combining old PyTorch builds with NumPy 2.x.
 
-
-
-
-
-# Running Instructions
-Shell scripts to reproduce experimental results in our paper are under "run\_scripts" folder. Simply changing the "ALPHA" variable to run under different degree of heterogeneity.
-
-Here are commands that replicate our results:
-
-FedAvg on CIFAR10:
-```
-bash run_scripts/cifar10_fedavg.sh
+```bash
+python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
+python -m pytest tests -q
 ```
 
-FedAvg + FedHSCC on CIFAR10:
+Exact replication also requires the original software, device, data partition
+and initialization. This cleaned release does not guarantee bitwise-identical
+runs across different environments.
+
+## Data
+
+- **CIFAR-10 / CIFAR-100:** torchvision downloads the standard training/test sets
+  into the directory supplied with `--data` when needed.
+- **Tiny-ImageNet-200:** obtain the dataset separately. Supply a root containing
+  `train/<class>/...` and `val/<class>/...`, with identical class-folder names in
+  both splits. Group the official flat validation images using
+  `val_annotations.txt` first. Retain all validation images. Images remain at
+  native 64 x 64 resolution; this is not the full ImageNet-1K benchmark.
+
+`datasets/` contains Python source; `data/` is the ignored dataset directory.
+
+## Run
+
+From the repository root, inspect a command before executing it:
+
+```bash
+python run_scripts/run.py --dataset cifar10 --method fedhscc --dry-run
+python run_scripts/run.py --dataset cifar10 --method fedhscc --data ./data
+python run_scripts/run.py --dataset cifar100 --method fedhscc --data ./data
+python run_scripts/run.py --dataset tinyimagenet --method fedhscc --data ./data/tiny-imagenet-200
 ```
-bash run_scripts/cifar10_fedavg_fedhscc.sh
+
+The portable launcher replaces machine-specific shell scripts. Defaults:
+
+| Setting | CIFAR-10 | CIFAR-100 | Tiny-ImageNet-200 |
+|---|---|---|---|
+| Backbone | MobileNetV2 | MobileNetV2 | MobileNetV2 |
+| Clients / participation | 10 / all | 10 / all | 10 / all |
+| Communication rounds | 100 | 100 | 50 |
+| Local epochs / batch size | 10 / 64 | 10 / 64 | 10 / 64 |
+| SGD learning rate / momentum | 0.01 / 0.9 | 0.01 / 0.9 | 0.01 / 0.9 |
+| Weight decay | 1e-5 | 1e-4 | 1e-4 |
+| Partition | Dirichlet, alpha=0.05 | Dirichlet, alpha=0.05 | Dirichlet, alpha=0.05 |
+| Seed | 0 | 0 | 0 |
+| AutoAugment | enabled | enabled | enabled |
+
+These are launch configurations, not measured results. Options include `--seed`,
+`--alpha`, `--partition homo` (IID), `--model` and `--rounds`. IID ignores alpha.
+Use separate `--output` directories for independent repeats: the same command
+and output directory can overwrite its logs/checkpoints.
+
+Launcher methods: `fedavg`, `feddecorr`, `fedhscc`, `fedprox`, `fednova`, `moon`,
+`fedrs`, and the `-decorr` / `-hscc` variants of FedProx, FedNova and MOON.
+FedProx uses mu=0.001; MOON uses mu=1; FedDecorr uses coefficient 0.1.
+Advanced options remain available through `main.py` and approach parsers.
+
+**Legacy FedOptim limitation:** the previous `fedoptim.py` contains optimizer
+arguments but lacks its server-optimizer update. It is now explicitly disabled
+and is not offered as a working FedAvgM/FedAdam/FedYogi baseline. Reconcile it
+with the actual experiment source before reproduction. This code finding alone
+does not establish which source was used for any historical result.
+
+## Loss definitions and scales
+
+`loss.FedHSCCLoss` uses the original FedHSCC scale:
+
+```text
+L_HSCC = [gamma * sum(strong a_ij^2) + beta * sum(weak |a_ij|)] / [C(C-1)]
 ```
 
-Experiments on other methods (FedAvgM, FedProx, MOON) and other datasets (CIFAR100) follow the similar manner.
+`a_ij` is the batch feature correlation and `C` is feature width. The strong set
+contains off-diagonal absolute correlations strictly above their 0.75 quantile.
+Defaults are beta=5 and gamma=10. There is **no extra division by 2**. The
+classification objective adds this regularizer to cross-entropy.
 
+The former GitHub loss included `/2`. The main loss now follows the original-scale
+source snapshot used for the confirmation code. Do not mix old/new configurations
+without accounting for this change. `FedDecorrLoss` retains its inherited
+normalization and is not silently replaced by all-quadratic FedHSCC.
 
+## RC-FedHSCC
 
+RC builds task-aligned channel gates, shrinks them toward one using batch label
+reliability, applies client-side temporal smoothing, and forms pair weights from
+the outer product of channel gates. Weights act elementwise on hierarchical
+penalties, not as a matrix product with the correlation matrix. RC is a mechanism
+extension; this release makes no claim of an accuracy advantage over FedHSCC.
 
+The RC branch retains its **1/2 loss scale** for both uniform and RC gates.
+`rc-uniform` is therefore a same-scale RC reference, not original-scale `fedhscc`.
+Do not call `fed_dhscc` a uniform reference: its training class computes raw
+discriminative gates.
 
-# Contact
+```bash
+# Sequential execution on the same device for a new controlled comparison.
+python run_scripts/run.py --dataset cifar100 --method rc-uniform --data ./data
+python run_scripts/run.py --dataset cifar100 --method rc --data ./data
+```
 
+These commands expose unambiguous current code paths, not a byte-for-byte
+reconstruction of historical C1 launches. The RC module also provides raw/permuted
+gates, shifted labels, reversed partitions, additive pair weights and temporal-order
+controls through explicit `--dhscc_*` options.
 
-# Acknowledgement
-Some of our code is borrowed following projects: [MOON](https://github.com/QinbinLi/MOON), [NIID-Bench](https://github.com/Xtra-Computing/NIID-Bench), [SAM(Pytorch)](https://github.com/davda54/sam)
+## Layout
 
+```text
+main.py                 Training entry point
+loss.py                 Original-scale HSCC and inherited FedDecorr losses
+approach/               Federated methods, RC gates, optional diagnostics
+networks/               MobileNetV2 and ResNet backbones
+datasets/               Dataset wrappers
+dataset_utils.py        Partitioning, preprocessing and data loaders
+run_scripts/run.py      Portable configuration launcher
+tests/                  Numerical and interface checks
+```
 
+Runtime outputs are excluded by `.gitignore`. No weights or result archives ship
+with the source code.
 
-## Modifications from Upstream
-This project is  based on Feddecorr by Yujun Shi.
-Original repository: https://github.com/bytedance/FedDecorr.git
-Original license: LICENSE
-We have made the following significant modifications to extend the framework with **HSCC (Hierarchical Sparse Covariance Constraint)** regularization and performance measurement tools.
+## Attribution and license
 
-### 📝 Summary of Changes
-
-| File / Module | Modifications                                                                                                                                     |
-| :--- |:--------------------------------------------------------------------------------------------------------------------------------------------------|
-| `loss.py` | Added a new class `FedHSCCLoss` implementing hierarchical sparse covariance constraint. Translated Chinese comments to English.                   |
-| **All modified approaches** (`fedavg.py`, `fedprox.py`, `moon.py`, …) | Integrated `FedHSCCLoss` into the local training loop of each approach; added per‑round timing functionality (`--measure_time`) where applicable. |
-| `main.py` | Added `--measure_time` command‑line argument; removed data distribution visualization code (matplotlib dependency removed).                       |
+Retain `LICENSE`, `NOTICE` and copyright headers when redistributing code.
+This project extends FedDecorr by Yujun Shi and collaborators. Upstream
+acknowledgments include [MOON](https://github.com/QinbinLi/MOON),
+[NIID-Bench](https://github.com/Xtra-Computing/NIID-Bench) and
+[SAM (PyTorch)](https://github.com/davda54/sam).

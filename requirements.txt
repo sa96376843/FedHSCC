@@ -1,0 +1,5 @@
+# Install a mutually compatible torch/torchvision pair for your CUDA platform.
+torch>=1.12
+torchvision>=0.13
+numpy>=1.24,<2
+Pillow>=9.0

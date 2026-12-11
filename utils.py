@@ -39,12 +39,14 @@ def compute_accuracy(model, dataloader):
         model.eval()
         was_training = True
 
+    model_device = next(model.parameters()).device
     correct, total = 0, 0
     criterion = nn.CrossEntropyLoss()
     loss_collector = []
     with torch.no_grad():
         for batch_idx, (x, target) in enumerate(dataloader):
-            x, target = x.cuda(), target.to(dtype=torch.int64).cuda()
+            x = x.to(model_device)
+            target = target.to(dtype=torch.int64, device=model_device)
             out = model(x)
 
             loss = criterion(out, target)
@@ -59,5 +61,4 @@ def compute_accuracy(model, dataloader):
         model.train()
 
     return correct / float(total), avg_loss
-
 

@@ -15,6 +15,11 @@ class FedOptim(FedAvg):
     def __init__(self, args, appr_args, logger, party_list_rounds,
                 party2nets, global_net,
                 party2loaders, global_train_dl, test_dl):
+        raise NotImplementedError(
+            'This legacy FedOptim file lacks its server optimizer update. '
+            'It must not be used as FedAvgM/FedAdam/FedYogi. '
+            'Use a separately verified implementation; see README.md.'
+        )
         super(FedOptim, self).__init__(args, appr_args, logger, party_list_rounds,
                 party2nets, global_net,
                 party2loaders, global_train_dl, test_dl)

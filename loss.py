@@ -23,8 +23,8 @@
 # *************************************************************************
 
 # =========================================================================
-# MODIFICATIONS on 2026-04-05
-# - Added class FedHSCCLoss (Hypergraph Structural Consistency Constraint loss)
+# MODIFICATIONS by Jianhang Feng on 2026-04-05
+# - Added class FedHSCCLoss (Hierarchical Sparse Covariance Constraint loss)
 # =========================================================================
 
 import torch
@@ -60,16 +60,21 @@ class FedDecorrLoss(nn.Module):
 
 
 class FedHSCCLoss(nn.Module):
-    def __init__(self, beta=5, gamma=10):
+    def __init__(self, beta=5, gamma=10, tau=0.75):
         super(FedHSCCLoss, self).__init__()
         self.eps = 1e-8
         self.beta = beta
         self.gamma = gamma
+        self.tau = tau
 
-    def forward(self, x):
+    def forward(self, x, beta=None, gamma=None, tau=None,
+                mask_source_abs=None, return_corr_abs=False):
         N, C = x.shape
         if N <= 1 or C <= 1:
-            return torch.tensor(0.0, device=x.device)
+            loss = torch.tensor(0.0, device=x.device)
+            if return_corr_abs:
+                return loss, None
+            return loss
 
         # Standardize and compute correlation matrix
         x_centered = x - x.mean(dim=0, keepdim=True)
@@ -79,15 +84,37 @@ class FedHSCCLoss(nn.Module):
         # Get off-diagonal elements
         mask_offdiag = ~torch.eye(C, dtype=torch.bool, device=x.device)
         corr_offdiag = corr_mat[mask_offdiag]
+        corr_abs = torch.abs(corr_mat.detach())
+        corr_abs.fill_diagonal_(0.0)
 
-        # Compute 25% quantile of absolute off-diagonal values as tau
-        # Thus the top 25% most correlated will be considered strong
-        tau = torch.quantile(torch.abs(corr_offdiag), 0.75)
+        # Compute percentile threshold of absolute off-diagonal values as tau.
+        # With default tau=0.75, strong correlations are the top 25%.
+        if tau is None:
+            tau_value = self.tau
+        elif torch.is_tensor(tau):
+            tau_value = float(tau.detach().clamp(0.0, 1.0).item())
+        else:
+            tau_value = tau
+        if mask_source_abs is None:
+            mask_source_offdiag = torch.abs(corr_offdiag.detach())
+        else:
+            mask_source_offdiag = mask_source_abs.to(device=x.device, dtype=x.dtype)[mask_offdiag]
+        tau = torch.quantile(mask_source_offdiag, tau_value)
 
-        # Hierarchical penalty computation
-        mask_strong = torch.abs(corr_offdiag) > tau
+        # Hierarchical penalty used by the FedHSCC experiments:
+        # strong correlations use gamma * a_ij^2, weak correlations use
+        # beta * |a_ij|. The external objective is CE + HSCC.
+        if beta is None:
+            beta = self.beta
+        if gamma is None:
+            gamma = self.gamma
 
-        loss_strong = self.gamma * torch.sum(corr_offdiag[mask_strong] ** 2)
-        loss_weak = self.beta * torch.sum(torch.abs(corr_offdiag[~mask_strong]))
+        mask_strong = mask_source_offdiag > tau
+        loss_strong = gamma * torch.sum(corr_offdiag[mask_strong] ** 2)
+        loss_weak = beta * torch.sum(torch.abs(corr_offdiag[~mask_strong]))
 
-        return (loss_strong + loss_weak) / (C * (C - 1)) / 2
+        # Original FedHSCC: author-confirmed 2026-09-09, no extra 1/2.
+        loss = (loss_strong + loss_weak) / (C * (C - 1))
+        if return_corr_abs:
+            return loss, corr_abs
+        return loss

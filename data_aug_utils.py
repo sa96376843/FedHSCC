@@ -8,10 +8,12 @@
 
 
 # data augmentations
+import os
 import random
 import numpy as np
 import scipy
 from scipy import ndimage
+from scipy.ndimage import affine_transform
 from PIL import Image, ImageEnhance, ImageOps
 
 __all__ = ['AutoAugment']
@@ -71,10 +73,20 @@ operations = {
 
 
 def apply_policy(img, policy):
-    if random.random() < policy[1]:
+    first_draw = random.random()
+    if first_draw < policy[1]:
+        if os.environ.get('DHSCC_DEBUG_AUG') and 'AutoContrast' in policy:
+            print('[aug-debug] before', policy[0], policy, img.mode, img.size, flush=True)
         img = operations[policy[0]](img, policy[2])
-    if random.random() < policy[4]:
+        if os.environ.get('DHSCC_DEBUG_AUG') and 'AutoContrast' in policy:
+            print('[aug-debug] after', policy[0], policy, img.mode, img.size, flush=True)
+    second_draw = random.random()
+    if second_draw < policy[4]:
+        if os.environ.get('DHSCC_DEBUG_AUG') and 'AutoContrast' in policy:
+            print('[aug-debug] before', policy[3], policy, img.mode, img.size, flush=True)
         img = operations[policy[3]](img, policy[5])
+        if os.environ.get('DHSCC_DEBUG_AUG') and 'AutoContrast' in policy:
+            print('[aug-debug] after', policy[3], policy, img.mode, img.size, flush=True)
 
     return img
 
@@ -88,6 +100,21 @@ def transform_matrix_offset_center(matrix, x, y):
     return transform_matrix
 
 
+def _affine_transform_rgb(img, affine_matrix, offset):
+    """Apply SciPy's default affine transform into caller-owned buffers."""
+    output = np.empty_like(img)
+    for channel_index in range(img.shape[2]):
+        channel_output = np.empty(img.shape[:2], dtype=img.dtype)
+        affine_transform(
+            img[:, :, channel_index],
+            affine_matrix,
+            offset,
+            output=channel_output,
+        )
+        output[:, :, channel_index] = channel_output
+    return output
+
+
 def shear_x(img, magnitude):
     img = np.array(img)
     magnitudes = np.linspace(-0.3, 0.3, 11)
@@ -98,10 +125,7 @@ def shear_x(img, magnitude):
     transform_matrix = transform_matrix_offset_center(transform_matrix, img.shape[0], img.shape[1])
     affine_matrix = transform_matrix[:2, :2]
     offset = transform_matrix[:2, 2]
-    img = np.stack([ndimage.interpolation.affine_transform(
-                    img[:, :, c],
-                    affine_matrix,
-                    offset) for c in range(img.shape[2])], axis=2)
+    img = _affine_transform_rgb(img, affine_matrix, offset)
     img = Image.fromarray(img)
     return img
 
@@ -116,10 +140,7 @@ def shear_y(img, magnitude):
     transform_matrix = transform_matrix_offset_center(transform_matrix, img.shape[0], img.shape[1])
     affine_matrix = transform_matrix[:2, :2]
     offset = transform_matrix[:2, 2]
-    img = np.stack([ndimage.interpolation.affine_transform(
-                    img[:, :, c],
-                    affine_matrix,
-                    offset) for c in range(img.shape[2])], axis=2)
+    img = _affine_transform_rgb(img, affine_matrix, offset)
     img = Image.fromarray(img)
     return img
 
@@ -134,10 +155,7 @@ def translate_x(img, magnitude):
     transform_matrix = transform_matrix_offset_center(transform_matrix, img.shape[0], img.shape[1])
     affine_matrix = transform_matrix[:2, :2]
     offset = transform_matrix[:2, 2]
-    img = np.stack([ndimage.interpolation.affine_transform(
-                    img[:, :, c],
-                    affine_matrix,
-                    offset) for c in range(img.shape[2])], axis=2)
+    img = _affine_transform_rgb(img, affine_matrix, offset)
     img = Image.fromarray(img)
     return img
 
@@ -152,10 +170,7 @@ def translate_y(img, magnitude):
     transform_matrix = transform_matrix_offset_center(transform_matrix, img.shape[0], img.shape[1])
     affine_matrix = transform_matrix[:2, :2]
     offset = transform_matrix[:2, 2]
-    img = np.stack([ndimage.interpolation.affine_transform(
-                    img[:, :, c],
-                    affine_matrix,
-                    offset) for c in range(img.shape[2])], axis=2)
+    img = _affine_transform_rgb(img, affine_matrix, offset)
     img = Image.fromarray(img)
     return img
 
@@ -170,17 +185,59 @@ def rotate(img, magnitude):
     transform_matrix = transform_matrix_offset_center(transform_matrix, img.shape[0], img.shape[1])
     affine_matrix = transform_matrix[:2, :2]
     offset = transform_matrix[:2, 2]
-    img = np.stack([ndimage.interpolation.affine_transform(
-                    img[:, :, c],
-                    affine_matrix,
-                    offset) for c in range(img.shape[2])], axis=2)
+    img = _affine_transform_rgb(img, affine_matrix, offset)
     img = Image.fromarray(img)
     return img
 
 
 def auto_contrast(img, magnitude):
-    img = ImageOps.autocontrast(img)
-    return img
+    # Pillow's native histogram path and the previous NumPy replacement both
+    # hit native-memory faults in the long-lived WSL process.  Build the same
+    # per-channel LUT from raw bytes so this operation stays in Python while
+    # preserving ImageOps.autocontrast's default output exactly.
+    # Materialize into a concrete indexed container immediately.  In the
+    # unstable long-lived Pillow runtime, a later indexed access has observed
+    # an iterator-like object here even though Image.tobytes normally returns
+    # bytes.  bytearray preserves every byte while enforcing ownership and
+    # subscriptability at this boundary.
+    raw = bytearray(img.tobytes())
+    bands = len(img.getbands())
+    luts = []
+    for band in range(bands):
+        # With ImageOps.autocontrast's default cutoff=0 and ignore=None, the
+        # histogram is used only to locate the lowest and highest populated
+        # bins.  min/max over the interleaved channel bytes is exactly the
+        # same operation and avoids a mutable nested histogram container.
+        channel = bytes(raw[band::bands])
+        lut = bytes(range(256))
+
+        low = min(channel)
+        high = max(channel)
+        if low != high:
+            scale = 255.0 / (high - low)
+            offset = -low * scale
+            # Keep LUT construction in Python-owned scalar memory.  Entering
+            # NumPy here can surface stale native WRITEBACKIFCOPY corruption
+            # left by the long-lived Pillow augmentation process.  int() plus
+            # explicit clipping is ImageOps.autocontrast's exact default LUT.
+            lut = bytes(
+                max(0, min(255, int(value * scale + offset)))
+                for value in range(256)
+            )
+        luts.append(lut)
+
+    # Apply each channel LUT with bytes.translate and interleaved slice
+    # assignment.  This is byte-for-byte the same mapping as the scalar loop
+    # but avoids the long Python per-pixel mutation path implicated by the
+    # latest fault.
+    output = bytearray(len(raw))
+    for band in range(bands):
+        channel = bytes(raw[band::bands])
+        output[band::bands] = channel.translate(luts[band])
+
+    # Construct a fresh Pillow image from immutable packed bytes.  This avoids
+    # both NumPy's array interface and any in-place writeback to ``img``.
+    return Image.frombytes(img.mode, img.size, bytes(output))
 
 
 def invert(img, magnitude):
@@ -189,14 +246,43 @@ def invert(img, magnitude):
 
 
 def equalize(img, magnitude):
-    img = ImageOps.equalize(img)
-    return img
+    # Avoid Pillow's native histogram path for the same WSL runtime stability
+    # reason as auto_contrast(), while preserving ImageOps.equalize's exact
+    # per-channel integer LUT construction.
+    array = np.array(img, dtype=np.uint8, copy=True)
+    channels = array[..., None] if array.ndim == 2 else array
+    point_lut = []
+
+    for channel_index in range(channels.shape[-1]):
+        channel = channels[..., channel_index]
+        histogram = np.bincount(channel.reshape(-1), minlength=256)
+        populated_counts = histogram[histogram != 0]
+        lut = np.arange(256, dtype=np.uint8)
+
+        if populated_counts.size > 1:
+            step = int((populated_counts.sum() - populated_counts[-1]) // 255)
+            if step:
+                # The scalar Pillow algorithm uses the histogram prefix sum
+                # before each bin.  Compute the identical integer sequence in
+                # one vectorized pass, avoiding mutable output-array indexing.
+                prefix = np.concatenate(
+                    (np.zeros(1, dtype=np.int64), np.cumsum(histogram[:-1], dtype=np.int64))
+                )
+                lut = np.clip((step // 2 + prefix) // step, 0, 255).astype(np.uint8)
+
+        point_lut.extend(lut.tolist())
+
+    return img.point(point_lut)
 
 
 def solarize(img, magnitude):
     magnitudes = np.linspace(0, 256, 11)
-    img = ImageOps.solarize(img, random.uniform(magnitudes[magnitude], magnitudes[magnitude+1]))
-    return img
+    threshold = random.uniform(magnitudes[magnitude], magnitudes[magnitude+1])
+    # Match Pillow's per-value LUT exactly without entering Image.point(),
+    # whose native binding can fail after long WSL AutoAugment workloads.
+    array = np.array(img, dtype=np.uint8, copy=True)
+    output = np.where(array < threshold, array, 255 - array).astype(np.uint8)
+    return Image.fromarray(output, mode=img.mode)
 
 
 def posterize(img, magnitude):
@@ -219,8 +305,19 @@ def color(img, magnitude):
 
 def brightness(img, magnitude):
     magnitudes = np.linspace(0.1, 1.9, 11)
-    img = ImageEnhance.Brightness(img).enhance(random.uniform(magnitudes[magnitude], magnitudes[magnitude+1]))
-    return img
+    factor = random.uniform(magnitudes[magnitude], magnitudes[magnitude+1])
+    # Pillow's blend core evaluates brightness with float32 multiplication,
+    # truncates toward zero, and saturates at 255.  Build that exact 256-value
+    # mapping once and apply it with point(); unlike the previous frombytes
+    # workaround, this does not mutate an image whose storage may be shared
+    # with an array-backed input buffer.
+    values = np.arange(256, dtype=np.float32)
+    lut = np.clip(
+        values * np.float32(factor),
+        0,
+        255,
+    ).astype(np.uint8).tolist()
+    return img.point(lut * len(img.getbands()))
 
 
 def sharpness(img, magnitude):
@@ -256,4 +353,3 @@ def cutout(org_img, magnitude=None):
     img = Image.fromarray(img)
 
     return img
-

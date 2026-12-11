@@ -1,26 +1,5 @@
-# Copyright 2023 FedDecorr Authors
-#
-# Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the "Software"), to deal
-# in the Software without restriction, including without limitation the rights
-# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-# copies of the Software, and to permit persons to whom the Software is
-# furnished to do so, subject to the following conditions:
-#
-# The above copyright notice and this permission notice shall be included in all
-# copies or substantial portions of the Software.
-#
-# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-# SOFTWARE.
-# *************************************************************************
-
 # =========================================================================
-# MODIFICATIONS on 2026-04-05
+# MODIFICATIONS by Jianhang Feng on 2026-04-05
 # - Added --measure_time command line argument to enable per-round timing
 # - Removed matplotlib imports and data distribution visualization code
 # =========================================================================
@@ -38,7 +17,7 @@ import copy
 import datetime
 import random
 
-from networks import resnet20, resnet32, resnet18, mobilenetv2
+from networks import resnet20, resnet32, resnet18, mobilenetv2, mobilenetv2_gn
 from utils import *
 from dataset_utils import partition_data, get_dataloader
 
@@ -75,7 +54,7 @@ def get_args():
     parser.add_argument('--rho', type=float, default=0.9,
                         help='momentum of sgd optimizer')
     parser.add_argument('--epochs', type=int, default=5,
-                        help='number of local epochs')   
+                        help='number of local epochs')
     parser.add_argument('--weight_decay', type=float, default=1e-5,
                         help="weight decay during local training")
     parser.add_argument('--optimizer', type=str, default='sgd',
@@ -99,6 +78,8 @@ def get_args():
                         help='how many rounds do we save the checkpoint one time')
     parser.add_argument('--measure_time', action='store_true',
                         help='whether to measure and log the time per communication round')
+    parser.add_argument('--eval_interval', type=int, default=1,
+                        help='evaluate global model every N communication rounds')
     args, appr_args = parser.parse_known_args()
     return args, appr_args
 
@@ -123,6 +104,8 @@ def init_nets(n_parties, args):
             net = resnet18(num_classes=n_classes)
         elif args.model == 'mobilenetv2':
             net = mobilenetv2(num_classes=n_classes)
+        elif args.model == 'mobilenetv2_gn':
+            net = mobilenetv2_gn(num_classes=n_classes)
         else:
             raise NotImplementedError('model not supported')
         nets[net_i] = net
@@ -138,27 +121,30 @@ if __name__ == '__main__':
         from approach.fedavg import FedAvg as Appr
     elif args.approach == 'fedprox':
         from approach.fedprox import FedProx as Appr
-    elif args.approach == 'fedsam':
-        from approach.fedsam import FedSAM as Appr
-    elif args.approach == 'fedlogitcal':
-        from approach.fedlogitcal import FedLogitCal as Appr
-    elif args.approach == 'fedrs':
-        from approach.fedrs import FedRS as Appr
-    elif args.approach == 'fedoptim':
-        from approach.fedoptim import FedOptim as Appr
     elif args.approach == 'fednova':
         from approach.fednova import FedNova as Appr
+    elif args.approach == 'fedoptim':
+        from approach.fedoptim import FedOptim as Appr
     elif args.approach == 'moon':
         from approach.moon import MOON as Appr
+    elif args.approach == 'fedrs':
+        from approach.fedrs import FedRS as Appr
     elif args.approach == 'fedexp':
         from approach.fedexp import FedExp as Appr
+    elif args.approach == 'fedlogitcal':
+        from approach.fedlogitcal import FedLogitCal as Appr
+    elif args.approach == 'fedsam':
+        from approach.fedsam import FedSAM as Appr
+    elif args.approach == 'fed_dhscc':
+        from approach.fed_dhscc import FedDHSCC as Appr
+    elif args.approach == 'fed_rc_dhscc':
+        from approach.fed_rc_dhscc import FedRCDHSCC as Appr
     else:
-        raise NotImplementedError('approach not implemented')
+        raise ValueError('Unsupported approach: ' + args.approach)
 
     # arguments specific to the chosen FL algorithm
     appr_args = Appr.extra_parser(appr_args)
     # ===================================================
-
 
     # ================ logging related ==================
     mkdirs(args.logdir)
@@ -167,6 +153,8 @@ if __name__ == '__main__':
 
     if args.log_file_name is None:
         argument_path = 'experiment_arguments-%s' % datetime.datetime.now().strftime("%Y-%m-%d-%H%M-%S")
+    else:
+        argument_path = 'experiment_arguments-%s' % args.log_file_name
     argument_path = argument_path + '.json'
     with open(os.path.join(args.logdir, argument_path), 'w') as f:
         json.dump(str(args) + str(appr_args), f)
@@ -177,18 +165,33 @@ if __name__ == '__main__':
         args.log_file_name = 'experiment_log-%s' % (datetime.datetime.now().strftime("%Y-%m-%d-%H%M-%S"))
     log_path = args.log_file_name + '.log'
     print('log path: ', log_path)
+    resume_path = (
+        getattr(appr_args, 'resume_path', None) or
+        os.path.join(
+            args.ckptdir, args.approach,
+            'resume_' + args.log_file_name + '.pth',
+        )
+    )
+    legacy_resume_path = os.path.join(
+        args.ckptdir, args.approach,
+        'globalmodel_' + args.log_file_name + '.pth',
+    )
+    append_log = (
+        getattr(appr_args, 'auto_resume', False) and
+        (os.path.isfile(resume_path) or os.path.isfile(legacy_resume_path))
+    )
 
     for handler in logging.root.handlers[:]:
         logging.root.removeHandler(handler)
     logging.basicConfig(
         filename=os.path.join(args.logdir, log_path),
         format='%(asctime)s %(levelname)-8s %(message)s',
-        datefmt='%m-%d %H:%M', level=logging.INFO, filemode='w')
+        datefmt='%m-%d %H:%M', level=logging.INFO,
+        filemode=('a' if append_log else 'w'))
 
     logger = logging.getLogger()
     # logger.setLevel(logging.INFO)
     # ===================================================
-
 
     # ================ dataset related ==================
     logger.info("Partitioning data")
@@ -200,11 +203,11 @@ if __name__ == '__main__':
     party2loaders = {}
     for party_id in range(args.n_parties):
         train_dl_local, _ = get_dataloader(args, args.dataset, args.datadir,
-            args.batch_size, args.batch_size, party2dataidx[party_id])
+                                           args.batch_size, args.batch_size, party2dataidx[party_id])
         party2loaders[party_id] = train_dl_local
     # these loaders are used for evaluating accuracy of global model
     global_train_dl, test_dl = get_dataloader(args, args.dataset, args.datadir,
-                            train_bs=args.batch_size, test_bs=args.batch_size)
+                                              train_bs=args.batch_size, test_bs=args.batch_size)
 
     # support random party sampling
     n_party_per_round = int(args.n_parties * args.sample_fraction)
@@ -218,7 +221,6 @@ if __name__ == '__main__':
             party_list_rounds.append(party_list)
     # ===================================================
 
-
     # ================ network related ================
     logger.info("Initializing nets")
     party2nets = init_nets(args.n_parties, args)
@@ -227,7 +229,7 @@ if __name__ == '__main__':
 
     # ================ run FL ================
     fed_alg = Appr(args, appr_args, logger, party_list_rounds,
-                party2nets, global_net,
-                party2loaders, global_train_dl, test_dl)
+                   party2nets, global_net,
+                   party2loaders, global_train_dl, test_dl)
     fed_alg.run_fed()
-    # ========================================
+    # ==============================================

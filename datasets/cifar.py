@@ -55,7 +55,7 @@ class CIFAR10_truncated(data.Dataset):
         Returns:
             tuple: (image, target) where target is index of the target class.
         """
-        img, target = self.data[index], self.target[index]
+        img, target = self.data[index], int(self.target[index])
         # img = Image.fromarray(img)
         # print("cifar10 img:", img)
         # print("cifar10 target:", target)
@@ -65,6 +65,7 @@ class CIFAR10_truncated(data.Dataset):
 
         if self.target_transform is not None:
             target = self.target_transform(target)
+            target = int(target)
 
         return img, target
 
@@ -112,7 +113,7 @@ class CIFAR100_truncated(data.Dataset):
         Returns:
             tuple: (image, target) where target is index of the target class.
         """
-        img, target = self.data[index], self.target[index]
+        img, target = self.data[index], int(self.target[index])
         # img = Image.fromarray(img)
         # print("cifar10 img:", img)
         # print("cifar10 target:", target)
@@ -122,6 +123,7 @@ class CIFAR100_truncated(data.Dataset):
 
         if self.target_transform is not None:
             target = self.target_transform(target)
+            target = int(target)
 
         return img, target
 
