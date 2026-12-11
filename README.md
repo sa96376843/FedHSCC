@@ -71,11 +71,28 @@ Launcher methods: `fedavg`, `feddecorr`, `fedhscc`, `fedprox`, `fednova`, `moon`
 FedProx uses mu=0.001; MOON uses mu=1; FedDecorr uses coefficient 0.1.
 Advanced options remain available through `main.py` and approach parsers.
 
-**Legacy FedOptim limitation:** the previous `fedoptim.py` contains optimizer
-arguments but lacks its server-optimizer update. It is now explicitly disabled
-and is not offered as a working FedAvgM/FedAdam/FedYogi baseline. Reconcile it
-with the actual experiment source before reproduction. This code finding alone
-does not establish which source was used for any historical result.
+**FedAvgM source reconciliation:** the old local/GitHub `fedoptim.py` lacked its
+server update. The current file is copied from the verified Tiny-ImageNet
+experiment snapshot, SHA256
+`38cfb1fe4583e92651a92e83a91733b86dfd79ee25d8d9fb2acaff1fe5ad07ab`.
+Only CRLF line endings were normalized to LF for this repository (published-file
+SHA256 `599fbe3287489e1bb32a3f5ad8d2b24e8c74b4f20299d6de58a4a5d006f22c39`).
+The experiment launcher and four final checkpoints confirm use of this corrected
+implementation and nonzero server-velocity state. It supports FedAvgM (`gd`)
+only, not FedAdam/FedYogi. The Tiny-ImageNet setting uses server momentum 0.5:
+
+```text
+delta_t = weighted_client_average_t - theta_t
+v_t = momentum * v_(t-1) + (1 - momentum) * delta_t
+theta_(t+1) = theta_t + v_t
+```
+
+This is a normalized exponential-moving-average update. Do not silently replace
+it with an unnormalized momentum recurrence at the same learning rate. Use
+`main.py --approach fedoptim --server_optimizer gd --server_momentum 0.5
+--server_learning_rate 1.0` with the other explicit dataset/training arguments.
+The earlier CIFAR experiments have not yet been tied to an exact source snapshot;
+the present fix alone neither invalidates nor verifies their historical results.
 
 ## Loss definitions and scales
 

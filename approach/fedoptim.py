@@ -1,114 +1,80 @@
-import os
-import copy
+"""FedAvgM on the current resumable FedAvg runtime (isolated TinyImageNet run)."""
 from argparse import ArgumentParser
 import torch
-import torch.nn as nn
-import torch.optim as optim
 from .fedavg import FedAvg
 
-import sys
-sys.path.insert(0, '../')
-from utils import compute_accuracy
-import time
+
 class FedOptim(FedAvg):
-
     def __init__(self, args, appr_args, logger, party_list_rounds,
-                party2nets, global_net,
-                party2loaders, global_train_dl, test_dl):
-        raise NotImplementedError(
-            'This legacy FedOptim file lacks its server optimizer update. '
-            'It must not be used as FedAvgM/FedAdam/FedYogi. '
-            'Use a separately verified implementation; see README.md.'
-        )
-        super(FedOptim, self).__init__(args, appr_args, logger, party_list_rounds,
-                party2nets, global_net,
-                party2loaders, global_train_dl, test_dl)
+                 party2nets, global_net, party2loaders, global_train_dl, test_dl):
+        self._server_velocity = None
+        super().__init__(args, appr_args, logger, party_list_rounds,
+                         party2nets, global_net, party2loaders, global_train_dl, test_dl)
 
-
-    # function that processing the special arguments of current method
     @staticmethod
     def extra_parser(extra_args):
-        parser = ArgumentParser()
-        # FedAvgM, FedAdam, FedAdagrad
-        parser.add_argument('--server_optimizer', type=str, default='gd',
-                            help='the server optimizer. \
-                            gd corresponds to FedAvgM and adam corresponds to FedAdam')
-        parser.add_argument('--server_momentum', type=float, default=0.9,
-                            help='the first order server momentum')
-        parser.add_argument('--server_momentum_second', type=float, default=0.99,
-                            help='the second order server momentum')
-        parser.add_argument('--server_learning_rate', type=float, default=1.0,
-                            help='Server learning rate of fedadam/fedyogi')
-        parser.add_argument('--tau', type=float, default=0.001,
-                            help='tau introduced in FedAdam paper. \
-                            Essentially, this hyper-parameter provides \
-                            numeric protection for second-order momentum')
+        parser = ArgumentParser(add_help=False)
+        parser.add_argument('--server_optimizer', choices=['gd'], default='gd')
+        parser.add_argument('--server_momentum', type=float, default=0.5)
+        parser.add_argument('--server_learning_rate', type=float, default=1.0)
+        server, remaining = parser.parse_known_args(extra_args)
+        args = FedAvg.extra_parser(remaining)
+        if not 0.0 <= server.server_momentum < 1.0:
+            raise ValueError('server_momentum must be in [0, 1)')
+        if server.server_learning_rate != 1.0:
+            raise ValueError('FedAvgM uses server_learning_rate=1.0 here')
+        args.server_optimizer = server.server_optimizer
+        args.server_momentum = server.server_momentum
+        args.server_learning_rate = server.server_learning_rate
+        return args
 
-        # feddecorr arguments
-        parser.add_argument('--feddecorr', action='store_true',
-                            help='whether to use FedDecorr')
-        parser.add_argument('--feddecorr_coef', type=float, default=0.1,
-                            help='coefficient of the FedDecorr loss')
-        return parser.parse_args(extra_args)
+    def _checkpoint_signature(self):
+        signature = super()._checkpoint_signature()
+        signature['server_optimizer'] = self.appr_args.server_optimizer
+        signature['server_momentum'] = float(self.appr_args.server_momentum)
+        signature['server_learning_rate'] = float(self.appr_args.server_learning_rate)
+        return signature
 
+    def _extra_resume_state(self):
+        return {
+            'server_velocity': None if self._server_velocity is None else {
+                key: value.detach().cpu().clone()
+                for key, value in self._server_velocity.items()
+            }
+        }
 
-    # function that executing the federated training
-    import time  # 确保文件开头已导入
+    def _restore_extra_resume_state(self, state):
+        if not state or state.get('server_velocity') is None:
+            if self.start_comm_round > 0:
+                raise ValueError('FedAvgM resume requires server velocity')
+            self._server_velocity = None
+            return
+        self._server_velocity = {
+            key: value.detach().clone()
+            for key, value in state['server_velocity'].items()
+        }
 
-    def run_fed(self):
-        round_times = []  # 用于存储每轮耗时
-
-        for comm_round in range(self.args.n_comm_round):
-            if getattr(self.args, 'measure_time', False):
-                round_start = time.perf_counter()
-
-            # 原有代码：记录日志、本地训练、聚合、评估等
-            self.logger.info("in comm round:" + str(comm_round))
-
-            # do local training on each party
-            nets_this_round = self.local_training(comm_round)
-
-            # conduct global aggregation
-            self.global_aggregation(nets_this_round)
-
-            # conduct server update (FedAvgM 特有部分)
-            # ... (原有服务器更新逻辑) ...
-
-            # compute acc
-            self.global_net.cuda()
-            train_acc, train_loss = compute_accuracy(self.global_net, self.global_train_dl)
-            test_acc, test_loss = compute_accuracy(self.global_net, self.test_dl)
-            self.global_net.to('cpu')
-
-            # logging numbers (原有)
-            self.logger.info('>> Global Model Train accuracy: %f' % train_acc)
-            self.logger.info('>> Global Model Test accuracy: %f' % test_acc)
-            self.logger.info('>> Global Model Train loss: %f' % train_loss)
-
-            if (comm_round + 1) % self.args.print_interval == 0:
-                print('round: ', str(comm_round))
-                print('>> Global Model Train accuracy: %f' % train_acc)
-                print('>> Global Model Test accuracy: %f' % test_acc)
-                print('>> Global Model Train loss: %f' % train_loss)
-
-            if (comm_round + 1) % self.args.save_interval == 0:
-                torch.save(self.global_net.state_dict(),
-                           os.path.join(self.args.ckptdir, self.args.approach,
-                                        'globalmodel_' + self.args.log_file_name + '.pth'))
-                torch.save(self.party2nets[0].state_dict(),
-                           os.path.join(self.args.ckptdir, self.args.approach,
-                                        'localmodel0_' + self.args.log_file_name + '.pth'))
-
-            # 计时结束
-            if getattr(self.args, 'measure_time', False):
-                round_time = time.perf_counter() - round_start
-                round_times.append(round_time)
-                self.logger.info(f"通信轮次 {comm_round + 1} 耗时: {round_time:.4f} 秒")
-
-        # 所有轮次结束后输出统计
-        if getattr(self.args, 'measure_time', False) and len(round_times) > 0:
-            avg_time = sum(round_times) / len(round_times)
-            var = sum((t - avg_time) ** 2 for t in round_times) / len(round_times)
-            std_time = var ** 0.5
-            self.logger.info(f"平均每轮通信耗时: {avg_time:.4f} ± {std_time:.4f} 秒")
-            print(f"平均每轮通信耗时: {avg_time:.4f} ± {std_time:.4f} 秒")
+    def global_aggregation(self, nets_this_round):
+        old = {
+            key: value.detach().clone()
+            for key, value in self.global_net.state_dict().items()
+        }
+        super().global_aggregation(nets_this_round)
+        averaged = self.global_net.state_dict()
+        if self._server_velocity is None:
+            self._server_velocity = {
+                key: torch.zeros_like(value)
+                for key, value in old.items()
+                if torch.is_floating_point(value)
+            }
+        momentum = float(self.appr_args.server_momentum)
+        updated = {}
+        for key, value in averaged.items():
+            if key in self._server_velocity:
+                delta = value - old[key]
+                velocity = momentum * self._server_velocity[key] + (1.0 - momentum) * delta
+                self._server_velocity[key] = velocity.detach().clone()
+                updated[key] = old[key] + velocity
+            else:
+                updated[key] = value
+        self.global_net.load_state_dict(updated)

@@ -98,11 +98,11 @@ class TinyClassifier(torch.nn.Module):
         y = self.classifier(f)
         return (y, f) if return_features else y
 
-@pytest.mark.parametrize('approach', ['fedavg', 'fedprox'])
+@pytest.mark.parametrize('approach', ['fedavg', 'fedprox', 'fedoptim'])
 def test_synthetic_round_and_resume(tmp_path, approach):
     from torch.utils.data import DataLoader, TensorDataset
     cls = getattr(importlib.import_module('approach.' + approach),
-                  'FedAvg' if approach == 'fedavg' else 'FedProx')
+                  {'fedavg':'FedAvg','fedprox':'FedProx','fedoptim':'FedOptim'}[approach])
     parsed = cls.extra_parser(['--hscc', '--train_device', 'cpu', '--skip_local_eval',
                               '--checkpoint_interval', '1'])
     args = SimpleNamespace(ckptdir=str(tmp_path), logdir=str(tmp_path),
@@ -128,11 +128,35 @@ def test_synthetic_round_and_resume(tmp_path, approach):
     assert resumed.start_comm_round == 1
     for key,value in model.state_dict().items():
         torch.testing.assert_close(value, resumed.global_net.state_dict()[key])
+    if approach == 'fedoptim':
+        assert alg._server_velocity and any(v.abs().sum() > 0 for v in alg._server_velocity.values())
+        for key,value in alg._server_velocity.items():
+            torch.testing.assert_close(value,resumed._server_velocity[key])
 
-def test_legacy_fedoptim_fails_explicitly():
+def test_fedavgm_uses_server_momentum_across_rounds():
     from approach.fedoptim import FedOptim
-    with pytest.raises(NotImplementedError, match='server optimizer update'):
-        FedOptim(*([None]*9))
+    alg = object.__new__(FedOptim)
+    alg.appr_args = SimpleNamespace(server_momentum=0.5)
+    alg._server_velocity = None
+    alg.global_net = torch.nn.Linear(1,1,bias=False)
+    alg.global_net.weight.data.zero_()
+    alg.fedbn = False
+    alg.keep_models_on_train_device = False
+    alg.train_device = torch.device('cpu')
+    alg.party2loaders = {0:SimpleNamespace(dataset=[0]),1:SimpleNamespace(dataset=[0])}
+    clients = {0:torch.nn.Linear(1,1,bias=False),1:torch.nn.Linear(1,1,bias=False)}
+    clients[0].weight.data.fill_(2)
+    clients[1].weight.data.fill_(4)
+    alg.global_aggregation(clients)
+    torch.testing.assert_close(alg.global_net.weight,torch.tensor([[1.5]]))
+    alg.global_aggregation(clients)
+    # v2 = 0.5*1.5 + 0.5*(3-1.5) = 1.5; theta2 = 3.
+    torch.testing.assert_close(alg.global_net.weight,torch.tensor([[3.0]]))
+    clients[0].weight.data.fill_(3)
+    clients[1].weight.data.fill_(3)
+    alg.global_aggregation(clients)
+    # Even with zero new client delta, previous velocity contributes 0.75.
+    torch.testing.assert_close(alg.global_net.weight,torch.tensor([[3.75]]))
 
 def test_tinyimagenet_loader_uses_full_validation(tmp_path):
     from PIL import Image
